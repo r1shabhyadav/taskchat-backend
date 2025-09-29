@@ -1,0 +1,283 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>TaskChat - Demo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Bootstrap for quick layout -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body { padding: 20px; }
+    #chat-box { height: 300px; overflow-y: auto; border: 1px solid #ddd; padding: 10px; background:#fafafa; }
+    .msg { margin-bottom:8px; }
+    .msg .time { font-size: 0.8em; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>TaskChat (Flask + Socket.IO) — Demo</h2>
+    <div id="auth" class="row g-3 mb-4">
+      <div class="col-md-3">
+        <input id="reg-username" placeholder="username" class="form-control" />
+      </div>
+      <div class="col-md-3">
+        <input id="reg-password" placeholder="password" type="password" class="form-control" />
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-outline-primary" onclick="register()">Register</button>
+      </div>
+
+      <div class="col-md-3">
+        <input id="login-username" placeholder="username" class="form-control" />
+      </div>
+      <div class="col-md-3">
+        <input id="login-password" placeholder="password" type="password" class="form-control" />
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-primary" onclick="login()">Login</button>
+      </div>
+    </div>
+
+    <div id="main" style="display:none">
+      <div class="row">
+        <div class="col-md-6">
+          <h5>Tasks</h5>
+          <form id="task-form" onsubmit="event.preventDefault(); createTask();">
+            <div class="mb-2">
+              <input id="task-title" placeholder="Task title" class="form-control" />
+            </div>
+            <div class="mb-2">
+              <input id="task-desc" placeholder="Description" class="form-control" />
+            </div>
+            <div class="d-flex gap-2 mb-2">
+              <input id="task-due" type="date" class="form-control" />
+              <select id="task-priority" class="form-select" style="width:120px">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+              </select>
+              <button class="btn btn-success" type="submit">Add Task</button>
+            </div>
+          </form>
+
+          <div id="tasks-list"></div>
+        </div>
+
+        <div class="col-md-6">
+          <h5>Chat</h5>
+          <div class="mb-2 d-flex gap-2">
+            <input id="room-name" placeholder="room name (e.g., project-1)" class="form-control" />
+            <button class="btn btn-outline-secondary" onclick="joinRoom()">Join</button>
+            <button class="btn btn-outline-danger" onclick="leaveRoom()">Leave</button>
+          </div>
+          <div id="chat-box"></div>
+          <div class="d-flex gap-2 mt-2">
+            <input id="chat-input" placeholder="Message" class="form-control" onkeydown="if(event.key==='Enter'){sendMessage();}" />
+            <button class="btn btn-primary" onclick="sendMessage()">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <hr/>
+    <div>
+      <small>Open this page in multiple browser tabs (after login) and join the same room to test realtime chat.</small>
+    </div>
+
+  </div>
+
+  <!-- libs -->
+  <script src="https://cdn.jsdelivr.net/npm/axios@1.4.0/dist/axios.min.js"></script>
+  <script src="https://cdn.socket.io/4.6.1/socket.io.min.js"></script>
+
+  <script>
+    let socket = null;
+    let currentRoom = null;
+
+    function show(msg){ alert(msg); }
+
+    async function register(){
+      const username = document.getElementById('reg-username').value.trim();
+      const password = document.getElementById('reg-password').value.trim();
+      if(!username || !password) return show('enter username/password');
+      try {
+        const res = await axios.post('/api/register', {username, password});
+        show('Registered: ' + res.data.user.username);
+      } catch(err){
+        show(err.response?.data?.msg || err.message);
+      }
+    }
+
+    async function login(){
+      const username = document.getElementById('login-username').value.trim();
+      const password = document.getElementById('login-password').value.trim();
+      if(!username || !password) return show('enter username/password');
+      try {
+        const res = await axios.post('/api/login', {username, password});
+        const token = res.data.access_token;
+        localStorage.setItem('token', token);
+        localStorage.setItem('username', res.data.user.username);
+        startApp();
+      } catch(err){
+        show(err.response?.data?.msg || err.message);
+      }
+    }
+
+    function startApp(){
+      document.getElementById('auth').style.display = 'none';
+      document.getElementById('main').style.display = 'block';
+      connectSocket();
+      fetchTasks();
+    }
+
+    function authHeaders(){
+      const token = localStorage.getItem('token');
+      return { headers: { Authorization: 'Bearer ' + token } };
+    }
+
+    async function fetchTasks(){
+      try {
+        const res = await axios.get('/api/tasks', authHeaders());
+        const container = document.getElementById('tasks-list');
+        container.innerHTML = '';
+        res.data.forEach(t => {
+          const el = document.createElement('div');
+          el.className = 'card mb-2';
+          el.innerHTML = `
+            <div class="card-body">
+              <h6 class="card-title">${t.title} <small class="text-muted">[${t.priority}]</small></h6>
+              <p>${t.description || ''}</p>
+              <div>
+                <small>status: ${t.status} | due: ${t.due_date || '—'}</small>
+              </div>
+              <div class="mt-2">
+                <button class="btn btn-sm btn-outline-primary" onclick="markDone(${t.id})">Mark Done</button>
+                <button class="btn btn-sm btn-outline-danger" onclick="deleteTask(${t.id})">Delete</button>
+              </div>
+            </div>
+          `;
+          container.appendChild(el);
+        });
+      } catch(err){
+        if(err.response && err.response.status===401){
+          show('Login expired. Please login again.'); localStorage.clear(); location.reload();
+        } else {
+          console.error(err); show('Error fetching tasks');
+        }
+      }
+    }
+
+    async function createTask(){
+      const title = document.getElementById('task-title').value.trim();
+      const desc = document.getElementById('task-desc').value.trim();
+      const due = document.getElementById('task-due').value;
+      const priority = document.getElementById('task-priority').value;
+      if(!title) return show('Title required');
+      try {
+        await axios.post('/api/tasks', {title, description: desc, due_date: due, priority}, authHeaders());
+        document.getElementById('task-title').value='';
+        document.getElementById('task-desc').value='';
+        fetchTasks();
+      } catch(err){ console.error(err); show('Could not create task'); }
+    }
+
+    async function markDone(id){
+      try {
+        await axios.put('/api/tasks/' + id, {status: 'done'}, authHeaders());
+        fetchTasks();
+      } catch(err){ console.error(err); show('Could not update task'); }
+    }
+
+    async function deleteTask(id){
+      if(!confirm('Delete task?')) return;
+      try {
+        await axios.delete('/api/tasks/' + id, authHeaders());
+        fetchTasks();
+      } catch(err){ console.error(err); show('Could not delete task'); }
+    }
+
+    // --- Socket.IO chat
+    function connectSocket(){
+      const token = localStorage.getItem('token');
+      if(!token) return;
+      try {
+        socket = io({ auth: { token } });
+
+        socket.on('connect', () => {
+          console.log('socket connected');
+        });
+        socket.on('disconnect', () => console.log('socket disconnected'));
+        socket.on('status', data => {
+          addStatus(data.msg);
+        });
+        socket.on('message', data => {
+          addMessage(data.sender, data.content, data.timestamp);
+        });
+      } catch(err){ console.error(err); show('Socket connection failed'); }
+    }
+
+    function joinRoom(){
+      const room = document.getElementById('room-name').value.trim();
+      if(!room || !socket) return show('enter room and login first');
+      socket.emit('join', {room});
+      currentRoom = room;
+      loadHistory(room);
+      addStatus('You joined ' + room);
+    }
+
+    function leaveRoom(){
+      if(!currentRoom || !socket) return;
+      socket.emit('leave', {room: currentRoom});
+      addStatus('You left ' + currentRoom);
+      currentRoom = null;
+      document.getElementById('chat-box').innerHTML = '';
+    }
+
+    async function loadHistory(room){
+      try {
+        const res = await axios.get('/api/messages/' + encodeURIComponent(room), authHeaders());
+        const box = document.getElementById('chat-box');
+        box.innerHTML = '';
+        res.data.forEach(m => addMessage(m.sender, m.content, m.timestamp));
+      } catch(err){ console.error(err); }
+    }
+
+    function sendMessage(){
+      const content = document.getElementById('chat-input').value.trim();
+      if(!content || !socket || !currentRoom) return show('join a room and enter message');
+      socket.emit('send_message', {room: currentRoom, content});
+      document.getElementById('chat-input').value = '';
+    }
+
+    function addMessage(sender, content, ts){
+      const box = document.getElementById('chat-box');
+      const d = new Date(ts);
+      const el = document.createElement('div');
+      el.className = 'msg';
+      el.innerHTML = `<b>${sender}</b>: ${escapeHtml(content)} <div class="time">${d.toLocaleString()}</div>`;
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+    }
+    function addStatus(msg){
+      const box = document.getElementById('chat-box');
+      const el = document.createElement('div');
+      el.className = 'msg text-muted';
+      el.innerHTML = `<i>${escapeHtml(msg)}</i>`;
+      box.appendChild(el);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function escapeHtml(unsafe) {
+      return unsafe
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    }
+
+    // if token exists, auto start
+    if(localStorage.getItem('token')){
+      startApp();
+    }
+  </script>
+</body>
+</html>
